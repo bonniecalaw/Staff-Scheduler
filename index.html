@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Staff Scheduler</title>
+  <style>
+    :root {
+      --bg: #f6f7fb;
+      --card: #ffffff;
+      --ink: #1f2330;
+      --muted: #6b7280;
+      --line: #e5e7eb;
+      --brand: #2f5fd6;
+      --brand-ink: #ffffff;
+      --danger: #c93b3b;
+      --shift-am: #e8f1ff;
+      --shift-pm: #fff1e0;
+      --shift-night: #efe6ff;
+      --shift-off: #f1f1f4;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    button { font: inherit; cursor: pointer; }
+    input, select { font: inherit; }
+
+    /* Login */
+    .login-wrap { min-height: 100vh; display: grid; place-items: center; padding: 24px; }
+    .login-card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 28px; width: 100%; max-width: 360px; box-shadow: 0 1px 2px rgba(0,0,0,0.04); }
+    .login-card h1 { margin: 0 0 4px; font-size: 20px; }
+    .login-card .sub { color: var(--muted); margin-bottom: 18px; }
+    .field { display: block; margin-bottom: 12px; }
+    .field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    .field input { width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+    .field input:focus { outline: 2px solid var(--brand); outline-offset: -1px; }
+    .login-btn { width: 100%; padding: 10px 14px; border: 0; border-radius: 8px; background: var(--brand); color: var(--brand-ink); font-weight: 600; }
+    .err { color: var(--danger); font-size: 13px; margin-top: 8px; min-height: 18px; }
+
+    /* App shell */
+    .topbar { background: var(--card); border-bottom: 1px solid var(--line); padding: 10px 18px; display: flex; align-items: center; gap: 12px; }
+    .topbar h1 { margin: 0; font-size: 16px; }
+    .topbar .spacer { flex: 1; }
+    .topbar .user { color: var(--muted); font-size: 13px; }
+    .topbar button { background: transparent; border: 1px solid var(--line); padding: 6px 10px; border-radius: 6px; }
+    .container { padding: 18px; max-width: 1200px; margin: 0 auto; }
+    .toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; flex-wrap: wrap; }
+    .toolbar input, .toolbar select { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+    .toolbar .btn { padding: 8px 12px; border: 1px solid var(--line); background: #fff; border-radius: 8px; }
+    .toolbar .btn.primary { background: var(--brand); color: var(--brand-ink); border-color: var(--brand); }
+    .toolbar .btn.danger { color: var(--danger); }
+
+    /* Schedule grid */
+    .sched { background: var(--card); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+    .sched table { width: 100%; border-collapse: collapse; }
+    .sched th, .sched td { border-bottom: 1px solid var(--line); border-right: 1px solid var(--line); padding: 8px; text-align: left; vertical-align: top; }
+    .sched th:last-child, .sched td:last-child { border-right: 0; }
+    .sched thead th { background: #fafbfd; font-weight: 600; font-size: 12px; color: var(--muted); position: sticky; top: 0; }
+    .sched .name-col { width: 160px; font-weight: 600; }
+    .cell-select { width: 100%; border: 0; background: transparent; padding: 6px 4px; border-radius: 6px; }
+    .cell.am  .cell-select { background: var(--shift-am); }
+    .cell.pm  .cell-select { background: var(--shift-pm); }
+    .cell.night .cell-select { background: var(--shift-night); }
+    .cell.off .cell-select { background: var(--shift-off); color: var(--muted); }
+    .row-actions { display: flex; gap: 6px; }
+    .row-actions button { background: transparent; border: 0; color: var(--muted); cursor: pointer; padding: 4px; }
+    .row-actions button:hover { color: var(--danger); }
+
+    .legend { display: flex; gap: 12px; margin-top: 10px; color: var(--muted); font-size: 12px; }
+    .legend .sw { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 4px; vertical-align: middle; }
+    .sw.am { background: var(--shift-am); }
+    .sw.pm { background: var(--shift-pm); }
+    .sw.night { background: var(--shift-night); }
+    .sw.off { background: var(--shift-off); }
+
+    .empty { padding: 24px; text-align: center; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script>
+    // --- Master credentials (login bypassable single-user setup) ---
+    const MASTER_USER = "Sushitable";
+    const MASTER_PASS = "1234test!";
+    const SESSION_KEY = "staff_scheduler_session_v1";
+    const DATA_KEY = "staff_scheduler_data_v1";
+
+    const SHIFTS = [
+      { value: "",      label: "—",     cls: "off" },
+      { value: "AM",    label: "AM",    cls: "am" },
+      { value: "PM",    label: "PM",    cls: "pm" },
+      { value: "NIGHT", label: "Night", cls: "night" },
+      { value: "OFF",   label: "Off",   cls: "off" },
+    ];
+
+    function loadData() {
+      try {
+        const raw = localStorage.getItem(DATA_KEY);
+        if (raw) return JSON.parse(raw);
+      } catch (_) {}
+      return {
+        weekStart: startOfWeekISO(new Date()),
+        staff: [
+          { id: cryptoId(), name: "Alex Tan" },
+          { id: cryptoId(), name: "Priya Singh" },
+          { id: cryptoId(), name: "Jordan Lee" },
+        ],
+        // assignments[staffId][dayIndex 0..6] = shift value
+        assignments: {},
+      };
+    }
+    function saveData(data) {
+      localStorage.setItem(DATA_KEY, JSON.stringify(data));
+    }
+    function cryptoId() {
+      return Math.random().toString(36).slice(2, 10);
+    }
+    function startOfWeekISO(d) {
+      const x = new Date(d);
+      const day = (x.getDay() + 6) % 7; // Monday = 0
+      x.setDate(x.getDate() - day);
+      x.setHours(0, 0, 0, 0);
+      return x.toISOString().slice(0, 10);
+    }
+    function addDays(iso, n) {
+      const d = new Date(iso + "T00:00:00");
+      d.setDate(d.getDate() + n);
+      return d.toISOString().slice(0, 10);
+    }
+    function fmtDay(iso) {
+      const d = new Date(iso + "T00:00:00");
+      return d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+    }
+
+    // ---- Login screen ----
+    function renderLogin() {
+      const root = document.getElementById("root");
+      root.innerHTML = `
+        <div class="login-wrap">
+          <form class="login-card" id="loginForm" autocomplete="off">
+            <h1>Staff Scheduler</h1>
+            <div class="sub">Sign in to manage shifts.</div>
+            <label class="field">
+              <label>Username</label>
+              <input id="u" type="text" autocapitalize="off" spellcheck="false" autofocus />
+            </label>
+            <label class="field">
+              <label>Password</label>
+              <input id="p" type="password" />
+            </label>
+            <button class="login-btn" type="submit">Sign in</button>
+            <div class="err" id="err"></div>
+          </form>
+        </div>
+      `;
+      document.getElementById("loginForm").addEventListener("submit", (e) => {
+        e.preventDefault();
+        const u = document.getElementById("u").value.trim();
+        const p = document.getElementById("p").value;
+        if (u === MASTER_USER && p === MASTER_PASS) {
+          sessionStorage.setItem(SESSION_KEY, "1");
+          renderApp();
+        } else {
+          document.getElementById("err").textContent = "Incorrect username or password.";
+        }
+      });
+    }
+
+    // ---- App ----
+    function renderApp() {
+      const data = loadData();
+      const root = document.getElementById("root");
+      root.innerHTML = `
+        <header class="topbar">
+          <h1>Staff Scheduler</h1>
+          <div class="spacer"></div>
+          <span class="user">Signed in as <strong>${MASTER_USER}</strong></span>
+          <button id="logoutBtn">Sign out</button>
+        </header>
+        <main class="container">
+          <div class="toolbar">
+            <button class="btn" id="prevWeek">&larr; Prev week</button>
+            <button class="btn" id="thisWeek">This week</button>
+            <button class="btn" id="nextWeek">Next week &rarr;</button>
+            <input type="text" id="newStaff" placeholder="Add staff member…" />
+            <button class="btn primary" id="addStaff">Add</button>
+            <div class="spacer" style="flex:1"></div>
+            <button class="btn danger" id="clearWeek">Clear week</button>
+          </div>
+
+          <div id="grid"></div>
+
+          <div class="legend">
+            <span><span class="sw am"></span>AM</span>
+            <span><span class="sw pm"></span>PM</span>
+            <span><span class="sw night"></span>Night</span>
+            <span><span class="sw off"></span>Off / —</span>
+          </div>
+        </main>
+      `;
+
+      document.getElementById("logoutBtn").addEventListener("click", () => {
+        sessionStorage.removeItem(SESSION_KEY);
+        renderLogin();
+      });
+      document.getElementById("prevWeek").addEventListener("click", () => shiftWeek(-7));
+      document.getElementById("nextWeek").addEventListener("click", () => shiftWeek(7));
+      document.getElementById("thisWeek").addEventListener("click", () => {
+        const d = loadData();
+        d.weekStart = startOfWeekISO(new Date());
+        saveData(d);
+        renderGrid();
+      });
+      document.getElementById("addStaff").addEventListener("click", addStaff);
+      document.getElementById("newStaff").addEventListener("keydown", (e) => {
+        if (e.key === "Enter") { e.preventDefault(); addStaff(); }
+      });
+      document.getElementById("clearWeek").addEventListener("click", () => {
+        const d = loadData();
+        if (!confirm("Clear all shift assignments for the visible week?")) return;
+        for (const sid of Object.keys(d.assignments)) {
+          if (d.assignments[sid]) {
+            d.assignments[sid] = {};
+          }
+        }
+        saveData(d);
+        renderGrid();
+      });
+
+      renderGrid();
+    }
+
+    function shiftWeek(deltaDays) {
+      const d = loadData();
+      d.weekStart = addDays(d.weekStart, deltaDays);
+      saveData(d);
+      renderGrid();
+    }
+
+    function addStaff() {
+      const input = document.getElementById("newStaff");
+      const name = input.value.trim();
+      if (!name) return;
+      const d = loadData();
+      d.staff.push({ id: cryptoId(), name });
+      saveData(d);
+      input.value = "";
+      renderGrid();
+    }
+
+    function removeStaff(id) {
+      const d = loadData();
+      const person = d.staff.find((s) => s.id === id);
+      if (!person) return;
+      if (!confirm(`Remove ${person.name} from the schedule?`)) return;
+      d.staff = d.staff.filter((s) => s.id !== id);
+      delete d.assignments[id];
+      saveData(d);
+      renderGrid();
+    }
+
+    function setShift(staffId, dayIso, value) {
+      const d = loadData();
+      d.assignments[staffId] = d.assignments[staffId] || {};
+      if (value === "") delete d.assignments[staffId][dayIso];
+      else d.assignments[staffId][dayIso] = value;
+      saveData(d);
+    }
+
+    function renderGrid() {
+      const d = loadData();
+      const grid = document.getElementById("grid");
+      const days = Array.from({ length: 7 }, (_, i) => addDays(d.weekStart, i));
+
+      if (d.staff.length === 0) {
+        grid.innerHTML = `<div class="sched empty">No staff yet. Add someone using the field above.</div>`;
+        return;
+      }
+
+      const headerCells = days.map((iso) => `<th>${fmtDay(iso)}</th>`).join("");
+      const rows = d.staff.map((s) => {
+        const cells = days.map((iso) => {
+          const current = (d.assignments[s.id] || {})[iso] || "";
+          const cls = (SHIFTS.find((x) => x.value === current) || SHIFTS[0]).cls;
+          const opts = SHIFTS.map(
+            (sh) => `<option value="${sh.value}" ${sh.value === current ? "selected" : ""}>${sh.label}</option>`
+          ).join("");
+          return `<td class="cell ${cls}">
+            <select class="cell-select" data-staff="${s.id}" data-day="${iso}">${opts}</select>
+          </td>`;
+        }).join("");
+        return `<tr>
+          <td class="name-col">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <span>${escapeHtml(s.name)}</span>
+              <div class="row-actions">
+                <button title="Remove" data-remove="${s.id}">&times;</button>
+              </div>
+            </div>
+          </td>
+          ${cells}
+        </tr>`;
+      }).join("");
+
+      grid.innerHTML = `
+        <div class="sched">
+          <table>
+            <thead>
+              <tr><th class="name-col">Staff</th>${headerCells}</tr>
+            </thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
+      `;
+
+      grid.querySelectorAll("select.cell-select").forEach((el) => {
+        el.addEventListener("change", (e) => {
+          const t = e.currentTarget;
+          setShift(t.dataset.staff, t.dataset.day, t.value);
+          renderGrid();
+        });
+      });
+      grid.querySelectorAll("[data-remove]").forEach((el) => {
+        el.addEventListener("click", (e) => removeStaff(e.currentTarget.dataset.remove));
+      });
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, (c) => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+      }[c]));
+    }
+
+    // Boot
+    if (sessionStorage.getItem(SESSION_KEY) === "1") {
+      renderApp();
+    } else {
+      renderLogin();
+    }
+  </script>
+</body>
+</html>
