@@ -83,7 +83,7 @@
     const MASTER_USER = "Sushitable";
     const MASTER_PASS = "1234test!";
     const SESSION_KEY = "staff_scheduler_session_v1";
-    const DATA_KEY = "staff_scheduler_data_v1";
+    const API = "/api/schedule";
 
     const SHIFTS = [
       { value: "",      label: "—",     cls: "off" },
@@ -93,25 +93,55 @@
       { value: "OFF",   label: "Off",   cls: "off" },
     ];
 
-    function loadData() {
-      try {
-        const raw = localStorage.getItem(DATA_KEY);
-        if (raw) return JSON.parse(raw);
-      } catch (_) {}
+    // Shared schedule synced via the D1-backed API. `weekStart` is per-device
+    // view state and stays local; staff + assignments live on the server.
+    let STATE = null;
+    let weekStart = startOfWeekISO(new Date());
+    let token = sessionStorage.getItem(SESSION_KEY) || null;
+
+    async function apiLoad() {
+      const res = await fetch(API, { headers: { Authorization: "Bearer " + token } });
+      if (res.status === 401) { signOut(); throw new Error("unauthorized"); }
+      if (!res.ok) throw new Error("load failed");
+      const data = await res.json();
       return {
-        weekStart: startOfWeekISO(new Date()),
-        staff: [
-          { id: cryptoId(), name: "Alex Tan" },
-          { id: cryptoId(), name: "Priya Singh" },
-          { id: cryptoId(), name: "Jordan Lee" },
-        ],
-        // assignments[staffId][dayIndex 0..6] = shift value
-        assignments: {},
+        staff: Array.isArray(data.staff) ? data.staff : [],
+        assignments: data.assignments && typeof data.assignments === "object" ? data.assignments : {},
       };
     }
-    function saveData(data) {
-      localStorage.setItem(DATA_KEY, JSON.stringify(data));
+
+    async function apiSave() {
+      setStatus("Saving…");
+      try {
+        const res = await fetch(API, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+          body: JSON.stringify(STATE),
+        });
+        if (res.status === 401) { signOut(); return; }
+        if (!res.ok) throw new Error();
+        setStatus("Saved");
+      } catch (_) {
+        setStatus("Save failed — change not stored");
+      }
     }
+
+    function setStatus(text) {
+      const el = document.getElementById("saveStatus");
+      if (el) el.textContent = text;
+    }
+
+    function signOut() {
+      sessionStorage.removeItem(SESSION_KEY);
+      token = null;
+      STATE = null;
+      renderLogin();
+    }
+
+    function weekDays() {
+      return Array.from({ length: 7 }, (_, i) => addDays(weekStart, i));
+    }
+
     function cryptoId() {
       return Math.random().toString(36).slice(2, 10);
     }
@@ -158,7 +188,8 @@
         const u = document.getElementById("u").value.trim();
         const p = document.getElementById("p").value;
         if (u === MASTER_USER && p === MASTER_PASS) {
-          sessionStorage.setItem(SESSION_KEY, "1");
+          token = MASTER_PASS;
+          sessionStorage.setItem(SESSION_KEY, token);
           renderApp();
         } else {
           document.getElementById("err").textContent = "Incorrect username or password.";
@@ -167,13 +198,13 @@
     }
 
     // ---- App ----
-    function renderApp() {
-      const data = loadData();
+    async function renderApp() {
       const root = document.getElementById("root");
       root.innerHTML = `
         <header class="topbar">
           <h1>Staff Scheduler</h1>
           <div class="spacer"></div>
+          <span class="user" id="saveStatus"></span>
           <span class="user">Signed in as <strong>${MASTER_USER}</strong></span>
           <button id="logoutBtn">Sign out</button>
         </header>
@@ -199,16 +230,11 @@
         </main>
       `;
 
-      document.getElementById("logoutBtn").addEventListener("click", () => {
-        sessionStorage.removeItem(SESSION_KEY);
-        renderLogin();
-      });
+      document.getElementById("logoutBtn").addEventListener("click", signOut);
       document.getElementById("prevWeek").addEventListener("click", () => shiftWeek(-7));
       document.getElementById("nextWeek").addEventListener("click", () => shiftWeek(7));
       document.getElementById("thisWeek").addEventListener("click", () => {
-        const d = loadData();
-        d.weekStart = startOfWeekISO(new Date());
-        saveData(d);
+        weekStart = startOfWeekISO(new Date());
         renderGrid();
       });
       document.getElementById("addStaff").addEventListener("click", addStaff);
@@ -216,24 +242,28 @@
         if (e.key === "Enter") { e.preventDefault(); addStaff(); }
       });
       document.getElementById("clearWeek").addEventListener("click", () => {
-        const d = loadData();
         if (!confirm("Clear all shift assignments for the visible week?")) return;
-        for (const sid of Object.keys(d.assignments)) {
-          if (d.assignments[sid]) {
-            d.assignments[sid] = {};
-          }
+        const days = weekDays();
+        for (const sid of Object.keys(STATE.assignments)) {
+          for (const iso of days) delete STATE.assignments[sid][iso];
         }
-        saveData(d);
+        apiSave();
         renderGrid();
       });
 
+      setStatus("Loading…");
+      try {
+        STATE = await apiLoad();
+      } catch (_) {
+        setStatus("Could not load schedule");
+        return;
+      }
+      setStatus("");
       renderGrid();
     }
 
     function shiftWeek(deltaDays) {
-      const d = loadData();
-      d.weekStart = addDays(d.weekStart, deltaDays);
-      saveData(d);
+      weekStart = addDays(weekStart, deltaDays);
       renderGrid();
     }
 
@@ -241,46 +271,42 @@
       const input = document.getElementById("newStaff");
       const name = input.value.trim();
       if (!name) return;
-      const d = loadData();
-      d.staff.push({ id: cryptoId(), name });
-      saveData(d);
+      STATE.staff.push({ id: cryptoId(), name });
       input.value = "";
+      apiSave();
       renderGrid();
     }
 
     function removeStaff(id) {
-      const d = loadData();
-      const person = d.staff.find((s) => s.id === id);
+      const person = STATE.staff.find((s) => s.id === id);
       if (!person) return;
       if (!confirm(`Remove ${person.name} from the schedule?`)) return;
-      d.staff = d.staff.filter((s) => s.id !== id);
-      delete d.assignments[id];
-      saveData(d);
+      STATE.staff = STATE.staff.filter((s) => s.id !== id);
+      delete STATE.assignments[id];
+      apiSave();
       renderGrid();
     }
 
     function setShift(staffId, dayIso, value) {
-      const d = loadData();
-      d.assignments[staffId] = d.assignments[staffId] || {};
-      if (value === "") delete d.assignments[staffId][dayIso];
-      else d.assignments[staffId][dayIso] = value;
-      saveData(d);
+      STATE.assignments[staffId] = STATE.assignments[staffId] || {};
+      if (value === "") delete STATE.assignments[staffId][dayIso];
+      else STATE.assignments[staffId][dayIso] = value;
+      apiSave();
     }
 
     function renderGrid() {
-      const d = loadData();
       const grid = document.getElementById("grid");
-      const days = Array.from({ length: 7 }, (_, i) => addDays(d.weekStart, i));
+      const days = weekDays();
 
-      if (d.staff.length === 0) {
+      if (STATE.staff.length === 0) {
         grid.innerHTML = `<div class="sched empty">No staff yet. Add someone using the field above.</div>`;
         return;
       }
 
       const headerCells = days.map((iso) => `<th>${fmtDay(iso)}</th>`).join("");
-      const rows = d.staff.map((s) => {
+      const rows = STATE.staff.map((s) => {
         const cells = days.map((iso) => {
-          const current = (d.assignments[s.id] || {})[iso] || "";
+          const current = (STATE.assignments[s.id] || {})[iso] || "";
           const cls = (SHIFTS.find((x) => x.value === current) || SHIFTS[0]).cls;
           const opts = SHIFTS.map(
             (sh) => `<option value="${sh.value}" ${sh.value === current ? "selected" : ""}>${sh.label}</option>`
@@ -332,7 +358,7 @@
     }
 
     // Boot
-    if (sessionStorage.getItem(SESSION_KEY) === "1") {
+    if (token) {
       renderApp();
     } else {
       renderLogin();
